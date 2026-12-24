@@ -18,6 +18,8 @@ use crate::tools;
 const MAX_PASSES: usize = 6;
 /// Files TeX writes on one pass and reads on the next.
 const CARRIED: &[&str] = &["aux", "toc", "lof", "lot", "lol", "loa", "out", "bbl", "ind", "bcf", "idx"];
+/// What the last program printed.
+const OUTPUT: &str = "last-output.txt";
 const FAILED_MARK: &str = ".last-build-failed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,10 +227,12 @@ impl Job<'_> {
 
     /// Runs a program to its end, or kills it when the build is cancelled.
     fn run(&self, mut command: std::process::Command) -> Result<bool> {
+        // A file, not a pipe: nobody has to read it while the program runs.
+        let output = std::fs::File::create(self.out.join(OUTPUT))?;
         let mut child = command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(output)
             .spawn()
             .with_context(|| format!("Cannot start {}", command.get_program().to_string_lossy()))?;
         loop {
@@ -316,7 +320,14 @@ impl Job<'_> {
             error(format!("{tool}: {message}"))
         }));
         if problems.len() == before {
-            problems.push(error(format!("{tool} failed. See {}", self.file("blg").display())));
+            // It stopped before it could write its own log, so show its last words.
+            let output = std::fs::read(self.out.join(OUTPUT)).unwrap_or_default();
+            let output = String::from_utf8_lossy(&output);
+            let last = output.lines().rev().map(str::trim).find(|line| !line.is_empty());
+            problems.push(error(match last {
+                Some(line) => format!("{tool} failed: {line}"),
+                None => format!("{tool} failed without a message"),
+            }));
         }
     }
 

@@ -18,6 +18,7 @@ jobs:
           - { os: ubuntu-22.04, name: linux-x86_64 }
           - { os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -37,6 +38,8 @@ jobs:
             algorithmicx algorithms biber biblatex cite cleveref csquotes enumitem float
             ieeetran logreq ltablex multirow pgf synctex xltabular xstring
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: git config --global init.defaultBranch main
       - run: cargo test --release --locked --no-fail-fast
         env:

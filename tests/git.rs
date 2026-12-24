@@ -48,7 +48,8 @@ impl World {
         sh(&laptop, &["remote", "add", "origin", server.to_str().unwrap()]);
         write(&laptop, "main.tex", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
         assert_eq!(sync(&laptop), Synced::Done { committed: true, received: 0, sent: 1 });
-        sh(dir.path(), &["clone", "-q", "server.git", "desktop"]);
+        // Git for Windows would otherwise rewrite the line ends while cloning.
+        sh(dir.path(), &["clone", "-q", "-c", "core.autocrlf=false", "server.git", "desktop"]);
         identity(&desktop);
         Self { _dir: dir, server, laptop, desktop }
     }
