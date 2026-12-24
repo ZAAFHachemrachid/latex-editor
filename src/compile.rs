@@ -20,6 +20,7 @@ const MAX_PASSES: usize = 6;
 const CARRIED: &[&str] = &["aux", "toc", "lof", "lot", "lol", "loa", "out", "bbl", "ind", "bcf", "idx"];
 /// What the last program printed.
 const OUTPUT: &str = "last-output.txt";
+const UNPACK_TRIES: usize = 15;
 const FAILED_MARK: &str = ".last-build-failed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +251,11 @@ impl Job<'_> {
         }
     }
 
+    fn last_output(&self) -> String {
+        let output = std::fs::read(self.out.join(OUTPUT)).unwrap_or_default();
+        String::from_utf8_lossy(&output).into_owned()
+    }
+
     fn read_log(&self, previous: Vec<Problem>) -> Vec<Problem> {
         match std::fs::read(self.file("log")) {
             Ok(bytes) => texlog::parse(&String::from_utf8_lossy(&bytes)),
@@ -264,15 +270,29 @@ impl Job<'_> {
         if control.is_file() {
             if self.changed("biber", &[control], "bbl") {
                 progress("biber");
-                let mut command = tools::command(tools::find("biber").context("biber is not installed")?);
-                command
-                    .arg("--input-directory")
-                    .arg(self.out)
-                    .arg("--output-directory")
-                    .arg(self.out)
-                    .arg(&self.name)
-                    .current_dir(self.dir);
-                let ran_well = self.run(command)?;
+                let biber = tools::find("biber").context("biber is not installed")?;
+                let run_biber = || {
+                    let mut command = tools::command(&biber);
+                    command
+                        .arg("--input-directory")
+                        .arg(self.out)
+                        .arg("--output-directory")
+                        .arg(self.out)
+                        .arg(&self.name)
+                        .current_dir(self.dir);
+                    self.run(command)
+                };
+                let mut ran_well = run_biber()?;
+                // On Windows, biber unpacks itself into the temp folder the first time.
+                // A second biber fails until the first one is done.
+                for _ in 0..UNPACK_TRIES {
+                    if ran_well || !still_unpacking(&self.last_output()) {
+                        break;
+                    }
+                    progress("biber is unpacking");
+                    std::thread::sleep(Duration::from_secs(2));
+                    ran_well = run_biber()?;
+                }
                 self.helper_result(ran_well, "biber", "ERROR - ", &mut problems);
             }
         } else if let Some(citations) = self.bibtex_input() {
@@ -321,8 +341,7 @@ impl Job<'_> {
         }));
         if problems.len() == before {
             // It stopped before it could write its own log, so show its last words.
-            let output = std::fs::read(self.out.join(OUTPUT)).unwrap_or_default();
-            let output = String::from_utf8_lossy(&output);
+            let output = self.last_output();
             let last = output.lines().rev().map(str::trim).find(|line| !line.is_empty());
             problems.push(error(match last {
                 Some(line) => format!("{tool} failed: {line}"),
@@ -412,9 +431,21 @@ fn remove_carried(out: &Path) {
     }
 }
 
+/// True for the error of a program packed with Perl's PAR while its files are locked.
+fn still_unpacking(output: &str) -> bool {
+    output.contains("par-") && output.contains("cache-") && output.contains("Permission denied")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_biber_that_is_still_unpacking() {
+        let locked = r#"Can't read "C:\Temp\par-7275\cache-8c8f/abeb.pm": Permission denied at -e line 146."#;
+        assert!(still_unpacking(locked));
+        assert!(!still_unpacking("ERROR - Cannot find 'references.bib'!"));
+    }
 
     #[test]
     fn picks_the_engine() {
