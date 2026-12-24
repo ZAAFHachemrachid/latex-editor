@@ -45,6 +45,18 @@ jobs:
         env:
           REQUIRE_TEX: 1
       - run: cargo build --release --locked
+      - name: Needs no Visual C++ download
+        if: runner.os == 'Windows'
+        run: "! grep -aqi 'vcruntime140' target/release/latex-editor.exe"
+      - name: Open the window
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/open-window.ps1
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Windows'
+        with:
+          name: window
+          path: window/
       - name: Pack
         run: |
           mkdir -p "dist/latex-editor"
