@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use hayro::hayro_syntax::Pdf;
 
@@ -15,6 +15,8 @@ const MARGIN: f32 = 16.0;
 const WORKERS: usize = 3;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 3.0;
+/// The light theme's accent. Pages are white in both themes.
+const PAGE_MARK: Hsla = Hsla { h: 0.437, s: 0.55, l: 0.27, a: 1.0 };
 /// CSS-like pixels per PDF point at 100 %.
 const BASE_SCALE: f32 = 96.0 / 72.0;
 
@@ -76,6 +78,8 @@ pub struct PdfView {
     zoom: Zoom,
     scroll: ScrollHandle,
     mark: Option<Area>,
+    /// Where the line under the text cursor is printed.
+    caret: Option<Area>,
     _mark_timer: Task<()>,
 }
 
@@ -149,6 +153,7 @@ impl PdfView {
             zoom: Zoom::FitWidth,
             scroll: ScrollHandle::new(),
             mark: None,
+            caret: None,
             _mark_timer: Task::ready(()),
         }
     }
@@ -195,6 +200,7 @@ impl PdfView {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.document = None;
         self.mark = None;
+        self.caret = None;
         self.drop_images(|_| false, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -301,6 +307,13 @@ impl PdfView {
         cx.notify();
     }
 
+    pub fn set_caret(&mut self, area: Option<Area>, cx: &mut Context<Self>) {
+        if self.caret != area {
+            self.caret = area;
+            cx.notify();
+        }
+    }
+
     /// Asks the workers for the pages in `near` that have no sharp picture yet.
     fn request(&mut self, near: std::ops::Range<usize>, scale: f32, cx: &mut Context<Self>) {
         self.drop_images(|page| near.contains(&page), cx);
@@ -350,6 +363,10 @@ impl Render for PdfView {
 
         let pages = shown.into_iter().map(|(index, x, y, page_width, page_height)| {
             let mark = self.mark.filter(|mark| mark.page == index + 1);
+            // A line such as \end{document} stands for the whole column. That points nowhere.
+            let caret = self
+                .caret
+                .filter(|caret| caret.page == index + 1 && caret.height * scale < page_height / 3.0);
             div()
                 .id(("page", index))
                 .absolute()
@@ -371,7 +388,19 @@ impl Render for PdfView {
                             .w(px(mark.width * scale + 6.0))
                             .h(px(mark.height * scale + 4.0))
                             .rounded(px(3.))
-                            .bg(cx.theme().warning.opacity(0.35)),
+                            .bg(PAGE_MARK.opacity(0.2)),
+                    )
+                })
+                // A change bar beside the printed line, as in a corrected proof.
+                .when_some(caret, |page, caret| {
+                    page.child(
+                        div()
+                            .absolute()
+                            .left(px(caret.x * scale - 7.0))
+                            .top(px(caret.y * scale - 1.0))
+                            .w(px(2.5))
+                            .h(px(caret.height * scale + 2.0))
+                            .bg(PAGE_MARK),
                     )
                 })
                 .on_mouse_down(
@@ -410,15 +439,5 @@ impl Render for PdfView {
                     }))
                     .children(pages),
             )
-            .when(self.document.is_none(), |view| {
-                view.child(
-                    h_flex()
-                        .absolute()
-                        .inset_0()
-                        .justify_center()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Press Compile to see the PDF here."),
-                )
-            })
     }
 }

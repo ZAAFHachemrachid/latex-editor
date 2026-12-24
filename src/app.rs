@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, Theme, ThemeMode, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar,
     WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     highlighter::{Diagnostic, DiagnosticSeverity},
+    kbd::Kbd,
     input::{Editor, EditorState, InputEvent, Position, RopeExt as _, TabSize},
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -35,19 +36,24 @@ use crate::project::{self, Heading, Index, has_extension};
 use crate::settings::{Settings, write_file};
 use crate::snippets::SNIPPETS;
 use crate::synctex::SyncTex;
+use crate::templates::TEMPLATES;
 use crate::texlog::{Problem, Severity, hint};
+use crate::theme;
 use crate::tools;
 
 actions!(latex_editor, [
-    Save, Compile, Sync, OpenFolder, NewProject, CloneProject, CloseTab, ShowInPdf, ToggleComment, ExportPdf, Quit,
+    Save, Compile, Sync, OpenFolder, NewProject, CloneProject, CloseTab, ShowInPdf, ToggleComment, ToggleSidebar, ExportPdf, Quit,
 ]);
 
 const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The height of the bars above the three panes.
+const BAR: Pixels = px(36.);
 /// Auto-sync waits for a pause in typing, because it locks the text for a moment.
 const AUTO_SYNC_IDLE: Duration = Duration::from_secs(20);
 const TEXT_FILES: &[&str] = &["tex", "bib", "sty", "cls", "bst", "ltx", "txt", "md", "d2", "gitignore", "csv", "json", "yml", "toml", "sh", "py"];
 
 pub fn init(cx: &mut App) {
+    theme::init(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, None),
         KeyBinding::new("ctrl-b", Compile, None),
@@ -58,6 +64,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-j", ShowInPdf, None),
         KeyBinding::new("ctrl-/", ToggleComment, None),
+        KeyBinding::new("ctrl-\\", ToggleSidebar, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -78,7 +85,7 @@ struct OpenFile {
     saved: String,
     windows_line_ends: bool,
     dirty: bool,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,6 +109,10 @@ pub struct Workspace {
     columns: Option<u8>,
     tree: Entity<TreeState>,
     outline: Vec<Heading>,
+    /// The heading the text cursor is under.
+    heading: Option<usize>,
+    /// The place last looked up in the PDF, so blinking does not repeat the search.
+    caret: Option<(PathBuf, usize)>,
     side: Side,
     tabs: Vec<OpenFile>,
     active: usize,
@@ -144,7 +155,7 @@ fn read_document(path: &Path) -> anyhow::Result<(String, bool)> {
 impl Workspace {
     pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
-        Theme::change(if settings.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        theme::set_dark(settings.dark, cx);
         let pdf = cx.new(PdfView::new);
         let subscriptions = vec![
             cx.subscribe_in(&pdf, window, |this, _, event: &PdfEvent, window, cx| {
@@ -195,6 +206,8 @@ impl Workspace {
             columns: None,
             tree: cx.new(|cx| TreeState::new(cx)),
             outline: Vec::new(),
+            heading: None,
+            caret: None,
             side: Side::Files,
             tabs: Vec::new(),
             active: 0,
@@ -302,7 +315,7 @@ impl Workspace {
         self.outline = self.main.as_ref().map(|main| project::outline(root, main)).unwrap_or_default();
         self.columns =
             self.main.as_ref().and_then(|main| project::read_text(&root.join(main))).and_then(|text| project::columns(&text));
-        cx.notify();
+        self.locate_caret(cx);
     }
 
     fn choose_main(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -387,13 +400,14 @@ impl Workspace {
                         }
                     }
                 });
+                let caret = cx.observe(&state, |this, _, cx| this.follow_caret(cx));
                 self.tabs.push(OpenFile {
                     path: path.to_path_buf(),
                     state,
                     saved: text,
                     windows_line_ends,
                     dirty: false,
-                    _changes: changes,
+                    _changes: [changes, caret],
                 });
                 self.tabs.len() - 1
             }
@@ -413,6 +427,7 @@ impl Workspace {
         if let Some(tab) = self.tabs.get(index) {
             tab.state.update(cx, |state, cx| state.focus(window, cx));
         }
+        self.follow_caret(cx);
         cx.notify();
     }
 
@@ -727,6 +742,7 @@ impl Workspace {
             format!("Compiled in {:.1} s", outcome.time.as_secs_f32()).into()
         };
         self.pdf_file = outcome.pdf;
+        self.locate_caret(cx);
         self.problems = outcome.problems;
         if errors > 0 && !self.show_problems {
             self.show_problems = true;
@@ -759,7 +775,7 @@ impl Workspace {
                     this.positions = positions.map(Arc::new);
                     this.pdf_file = Some(path);
                     this.pdf.update(cx, |pdf, cx| pdf.show(bytes, pages, cx));
-                    cx.notify();
+                    this.locate_caret(cx);
                 }
             });
         })
@@ -798,6 +814,34 @@ impl Workspace {
                 cx.notify();
             });
         }
+    }
+
+    /// Keeps the outline and the mark in the PDF at the line being edited.
+    fn follow_caret(&mut self, cx: &mut Context<Self>) {
+        let place = self
+            .tabs
+            .get(self.active)
+            .map(|tab| (tab.path.clone(), tab.state.read(cx).cursor_position().line as usize + 1));
+        if place == self.caret {
+            return;
+        }
+        self.caret = place;
+        self.locate_caret(cx);
+    }
+
+    fn locate_caret(&mut self, cx: &mut Context<Self>) {
+        let (mut heading, mut area) = (None, None);
+        if let Some((path, line)) = &self.caret {
+            let relative = self.root.as_ref().and_then(|root| path.strip_prefix(root).ok());
+            heading = self
+                .outline
+                .iter()
+                .rposition(|heading| Some(heading.file.as_path()) == relative && heading.line <= *line);
+            area = self.positions.as_ref().and_then(|positions| positions.area_of(path, *line));
+        }
+        self.heading = heading;
+        self.pdf.update(cx, |pdf, cx| pdf.set_caret(area, cx));
+        cx.notify();
     }
 
     fn show_in_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -915,7 +959,7 @@ impl Workspace {
                 let text = format!("This folder is part of {}, which has no GitHub address.", parent.display());
                 self.fail("Cannot sync", text, window, cx);
             } else {
-                forms::open(Kind::Publish, Some(root), cx.weak_entity(), window, cx);
+                forms::open(Kind::Publish, Some(root), 0, cx.weak_entity(), window, cx);
             }
             return;
         }
@@ -1056,8 +1100,12 @@ impl Workspace {
         .detach();
     }
 
+    fn new_project(&mut self, template: usize, window: &mut Window, cx: &mut Context<Self>) {
+        forms::open(Kind::New, None, template, cx.weak_entity(), window, cx);
+    }
+
     fn form(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        forms::open(kind, None, cx.weak_entity(), window, cx);
+        forms::open(kind, None, 0, cx.weak_entity(), window, cx);
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1072,7 +1120,13 @@ impl Workspace {
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.settings.dark = !self.settings.dark;
         self.settings.save();
-        Theme::change(if self.settings.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        theme::set_dark(self.settings.dark, cx);
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.settings.sidebar = !self.settings.sidebar;
+        self.settings.save();
         cx.notify();
     }
 
@@ -1149,7 +1203,7 @@ impl Workspace {
                     .pr_2()
                     .gap_2()
                     .justify_between()
-                    .child(h_flex().gap_2().child(project_menu).when(has_project, |bar| {
+                    .child(h_flex().gap_1().when(has_project, |bar| bar.child(self.sidebar_button(cx))).child(project_menu).when(has_project, |bar| {
                         bar.child(self.main_menu(cx)).child(self.column_switch(cx)).child(self.insert_menu(cx))
                     }))
                     .when(has_project, |bar| {
@@ -1186,21 +1240,31 @@ impl Workspace {
             })
     }
 
-    fn column_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = |id: &'static str, label: &'static str, count: u8, cx: &mut Context<Self>| {
-            Button::new(id)
-                .label(label)
-                .small()
-                .ghost()
-                .selected(self.columns == Some(count))
-                .disabled(self.columns.is_none() || self.syncing)
-                .tooltip("Changes \\documentclass in the main file")
-                .on_click(cx.listener(move |this, _, window, cx| this.set_columns(count, window, cx)))
+    fn sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, tooltip) = match self.settings.sidebar {
+            true => (IconName::PanelLeftClose, "Hide files and outline (Ctrl+\\)"),
+            false => (IconName::PanelLeftOpen, "Show files and outline (Ctrl+\\)"),
         };
-        h_flex()
-            .gap_0p5()
-            .child(button("columns-1", "1 column", 1, cx))
-            .child(button("columns-2", "2 columns", 2, cx))
+        Button::new("sidebar-toggle")
+            .icon(icon)
+            .ghost()
+            .small()
+            .tooltip(tooltip)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+    }
+
+    fn column_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let off = self.columns.is_none() || self.syncing;
+        let bar = TabBar::new("columns")
+            .segmented()
+            .small()
+            .child(Tab::new().label("1 column").disabled(off))
+            .child(Tab::new().label("2 columns").disabled(off))
+            .on_click(cx.listener(|this, index: &usize, window, cx| this.set_columns(*index as u8 + 1, window, cx)));
+        div().mx_1().child(match self.columns {
+            Some(count) => bar.selected_index(usize::from(count.clamp(1, 2)) - 1),
+            None => bar,
+        })
     }
 
     fn insert_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1244,7 +1308,11 @@ impl Workspace {
             .small()
             .outline()
             .loading(self.syncing)
-            .tooltip("Save, then send and receive changes (Ctrl+Shift+S)")
+            .tooltip(match (&self.git.remote, waiting) {
+                (None, _) => "Make a GitHub repository for this project".to_string(),
+                (Some(_), 0) => "Save, send and receive changes (Ctrl+Shift+S)".to_string(),
+                (Some(_), count) => format!("{} not on GitHub yet (Ctrl+Shift+S)", counted(count, "change")),
+            })
             .on_click(cx.listener(|this, _, window, cx| this.start_sync(window, cx)))
     }
 
@@ -1272,24 +1340,23 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let switch = |id: &'static str, label: &'static str, side: Side, cx: &mut Context<Self>| {
-            Button::new(id).label(label).small().ghost().selected(self.side == side).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.side = side;
-                    cx.notify();
-                },
-            ))
-        };
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .child(
-                h_flex()
-                    .p_1()
-                    .gap_1()
-                    .child(switch("side-files", "Files", Side::Files, cx))
-                    .child(switch("side-outline", "Outline", Side::Outline, cx)),
+                h_flex().h(BAR).flex_none().px_2().child(
+                    TabBar::new("side")
+                        .segmented()
+                        .small()
+                        .child(Tab::new().label("Files"))
+                        .child(Tab::new().label("Outline"))
+                        .selected_index(usize::from(self.side == Side::Outline))
+                        .on_click(cx.listener(|this, index: &usize, _, cx| {
+                            this.side = if *index == 0 { Side::Files } else { Side::Outline };
+                            cx.notify();
+                        })),
+                ),
             )
             .child(div().flex_1().min_h_0().child(match self.side {
                 Side::Files => self.file_tree(cx).into_any_element(),
@@ -1300,6 +1367,7 @@ impl Workspace {
     fn file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let open = self.tabs.get(self.active).map(|tab| self.short(&tab.path));
+        let main = self.main.as_ref().map(|main| main.display().to_string());
         tree(&self.tree, move |index, entry, _, _, cx| {
             let item = entry.item().clone();
             let icon = match (entry.is_folder(), entry.is_expanded()) {
@@ -1316,7 +1384,16 @@ impl Workspace {
                 .pl(px(14.) * entry.depth() + px(8.))
                 .rounded(cx.theme().radius)
                 .selected(open.as_deref() == Some(item.id.as_str()))
-                .child(h_flex().gap_2().text_sm().child(icon).child(item.label.clone()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(Icon::new(icon).flex_none().text_color(cx.theme().muted_foreground))
+                        .child(div().overflow_hidden().text_ellipsis().child(item.label.clone()))
+                        .when(main.as_deref() == Some(item.id.as_str()), |row| {
+                            row.child(div().text_xs().text_color(cx.theme().muted_foreground).child("main file"))
+                        }),
+                )
                 .on_click(move |_, window, cx| {
                     if !item.is_folder() {
                         let path = item.id.to_string();
@@ -1343,7 +1420,13 @@ impl Workspace {
             .p_1()
             .overflow_y_scroll()
             .when(self.outline.is_empty(), |list| {
-                list.child(div().p_2().text_sm().text_color(cx.theme().muted_foreground).child("No headings yet."))
+                list.child(
+                    div()
+                        .p_2()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Add a \\section{…} and it appears here."),
+                )
             })
             .children(self.outline.iter().enumerate().map(|(index, heading)| {
                 let (file, line) = (heading.file.clone(), heading.line);
@@ -1353,7 +1436,15 @@ impl Workspace {
                     .px_2()
                     .pl(px(12.) * (heading.level - top) + px(8.))
                     .rounded(cx.theme().radius)
-                    .child(div().text_sm().overflow_hidden().text_ellipsis().child(heading.title.clone()))
+                    .selected(self.heading == Some(index))
+                    .child(
+                        div()
+                            .text_sm()
+                            .when(heading.level == top, |title| title.font_weight(FontWeight::MEDIUM))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(heading.title.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(root) = this.root.clone() {
                             this.open_file(&root.join(&file), Some(line), window, cx);
@@ -1439,8 +1530,8 @@ impl Workspace {
                         h_flex()
                             .gap_2()
                             .text_sm()
-                            .child(gpui_kit::component::Icon::new(icon).text_color(color))
-                            .child(div().child(problem.message.clone()))
+                            .child(Icon::new(icon).text_color(color))
+                            .child(div().child(problem.message.trim_start_matches("LaTeX Error: ").to_string()))
                             .when_some(hint(&problem.message), |row, hint| {
                                 row.child(div().text_color(cx.theme().muted_foreground).child(hint))
                             })
@@ -1461,6 +1552,7 @@ impl Workspace {
         let label = if pages == 0 { String::new() } else { format!("Page {} of {pages}", pdf.current_page()) };
         let percent = if pages == 0 { String::new() } else { format!("{}%", pdf.percent()) };
         let fits = pdf.zoom() == Zoom::FitWidth;
+        let step = self.build.as_ref().map(|build| build.status.clone());
         let zoom = |id: &'static str, icon: IconName, factor: f32| {
             let pdf = self.pdf.clone();
             Button::new(id)
@@ -1475,8 +1567,10 @@ impl Workspace {
             .child(
                 h_flex()
                     .px_2()
-                    .h(px(34.))
+                    .h(BAR)
+                    .flex_none()
                     .gap_1()
+                    .bg(cx.theme().title_bar)
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .text_sm()
@@ -1486,14 +1580,17 @@ impl Workspace {
                             .label("Find my line")
                             .ghost()
                             .xsmall()
-                            .tooltip("Shows the line you are editing in the PDF (Ctrl+J)")
+                            .tooltip("Scrolls the PDF to the green mark beside your line (Ctrl+J)")
                             .disabled(self.positions.is_none())
                             .on_click(cx.listener(|this, _, window, cx| this.show_in_pdf(window, cx))),
                     )
+                    .when_some(step.clone().filter(|_| pages > 0), |bar, step| {
+                        bar.child(div().text_xs().text_color(cx.theme().muted_foreground).child(step))
+                    })
                     .child(div().flex_1())
-                    .child(div().text_color(cx.theme().muted_foreground).child(label))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
                     .child(zoom("zoom-out", IconName::Minus, 1.0 / 1.15))
-                    .child(div().w(px(42.)).text_center().child(percent))
+                    .child(div().w(px(42.)).text_xs().text_center().child(percent))
                     .child(zoom("zoom-in", IconName::Plus, 1.15))
                     .child(
                         Button::new("fit")
@@ -1508,7 +1605,30 @@ impl Workspace {
                             }),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.pdf.clone()))
+            .child(match (pages, step) {
+                (0, step) => v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .bg(cx.theme().muted)
+                    .child(match (&step, &self.main) {
+                        (Some(_), _) => "Compiling…",
+                        (None, Some(_)) => "Your page appears here",
+                        (None, None) => "No file here has \\documentclass yet",
+                    })
+                    .child(match step {
+                        Some(step) => div().text_sm().text_color(cx.theme().muted_foreground).child(step),
+                        None => h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Kbd::label("Ctrl+S"))
+                            .child("saves and compiles"),
+                    })
+                    .into_any_element(),
+                _ => div().flex_1().min_h_0().child(self.pdf.clone()).into_any_element(),
+            })
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1544,7 +1664,8 @@ impl Workspace {
             .right(
                 Switch::new("auto-sync")
                     .label("Auto-sync")
-                    .small()
+                    .xsmall()
+                    .text_xs()
                     .checked(self.settings.auto_sync)
                     .disabled(self.git.remote.is_none() || self.git.parent_repo.is_some())
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
@@ -1556,7 +1677,8 @@ impl Workspace {
             .right(
                 Switch::new("compile-on-save")
                     .label("Compile on save")
-                    .small()
+                    .xsmall()
+                    .text_xs()
                     .checked(self.settings.compile_on_save)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.settings.compile_on_save = *on;
@@ -1578,53 +1700,78 @@ impl Workspace {
     }
 
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let heading = |text: &'static str| div().text_lg().font_weight(FontWeight::SEMIBOLD).child(text);
         let recent = self.settings.recent.iter().take(5).enumerate().map(|(index, path)| {
             let target = path.clone();
+            let folder = path.parent().map(forms::friendly).unwrap_or_default();
             ListItem::new(("recent", index))
                 .w_full()
-                .py_1()
+                .py_1p5()
                 .px_2()
                 .rounded(cx.theme().radius)
                 .child(
-                    v_flex()
+                    h_flex()
+                        .gap_3()
                         .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(path.display().to_string())),
+                        .child(div().text_sm().text_color(muted).overflow_hidden().text_ellipsis().child(folder)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.open_project(target.clone(), window, cx)))
         });
-        h_flex().flex_1().justify_center().child(
-            v_flex()
-                .w(px(420.))
-                .gap_6()
-                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Open a LaTeX project"))
+        let templates = TEMPLATES.iter().enumerate().map(|(index, template)| {
+            Button::new(("template", index))
+                .accessibility_label(format!("{}: {}", template.name, template.about))
+                .ghost()
+                .h_auto()
+                .p_2()
                 .child(
                     v_flex()
                         .gap_2()
+                        .items_start()
+                        .child(forms::page(index, 184., 168., cx))
                         .child(
-                            Button::new("welcome-new")
-                                .label("New project")
-                                .icon(IconName::Plus)
-                                .primary()
-                                .on_click(cx.listener(|this, _, window, cx| this.form(Kind::New, window, cx))),
-                        )
+                            v_flex()
+                                .items_start()
+                                .child(div().font_weight(FontWeight::MEDIUM).child(template.name))
+                                .child(div().text_sm().text_color(muted).child(template.about)),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.new_project(index, window, cx)))
+        });
+        h_flex().flex_1().justify_center().child(
+            v_flex()
+                .w(px(620.))
+                .gap_8()
+                .when(!self.settings.recent.is_empty(), |page| {
+                    page.child(
+                        v_flex().gap_1().child(div().px_2().child(heading("Continue writing"))).children(recent),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().px_2().child(heading("Start a document")))
+                        .child(h_flex().justify_between().items_start().children(templates)),
+                )
+                .child(
+                    h_flex()
+                        .px_2()
+                        .gap_2()
                         .child(
                             Button::new("welcome-open")
-                                .label("Open folder")
+                                .label("Open folder…")
                                 .icon(IconName::FolderOpen)
                                 .outline()
                                 .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
                         )
                         .child(
                             Button::new("welcome-clone")
-                                .label("Open from GitHub")
+                                .label("Open from GitHub…")
                                 .icon(IconName::Github)
                                 .outline()
                                 .on_click(cx.listener(|this, _, window, cx| this.form(Kind::Clone, window, cx))),
                         ),
-                )
-                .when(!self.settings.recent.is_empty(), |page| {
-                    page.child(v_flex().gap_1().child(div().text_sm().child("Recent")).children(recent))
-                }),
+                ),
         )
     }
 }
@@ -1636,8 +1783,13 @@ impl Render for Workspace {
         let body = if self.root.is_none() {
             self.welcome(cx).into_any_element()
         } else {
-            let columns = h_resizable("columns")
-                .child(resizable_panel().size(px(220.)).size_range(px(140.)..px(480.)).child(self.sidebar(cx)))
+            let columns = // Each layout remembers its own widths; sharing them would mix up the panes.
+                h_resizable(if self.settings.sidebar { "columns" } else { "columns-without-sidebar" })
+                .when(self.settings.sidebar, |columns| {
+                    columns.child(
+                        resizable_panel().size(px(230.)).size_range(px(170.)..px(480.)).child(self.sidebar(cx)),
+                    )
+                })
                 .child(resizable_panel().child(self.editor_pane(cx)))
                 .child(resizable_panel().child(self.preview_pane(cx)));
             v_flex()
@@ -1673,6 +1825,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &ShowInPdf, window, cx| this.show_in_pdf(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleComment, window, cx| this.toggle_comment(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_pdf(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.may_close(window, cx) {

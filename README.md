@@ -19,7 +19,7 @@ Windows may show a SmartScreen warning because the program is not signed. Choose
 
 - **Real LaTeX.** It runs pdfLaTeX, XeLaTeX or LuaLaTeX with biber, BibTeX and makeindex, so your packages work. Build files stay out of your project.
 - **One or two columns.** A switch changes `\documentclass`. The article and thesis templates also have a file for each layout that share the same text.
-- **Linked PDF.** Click the PDF to go to the source line. Press Ctrl+J to go from the source to the PDF.
+- **Linked PDF.** Click the PDF to go to the source line. A green mark in the PDF margin follows your cursor, and Ctrl+J scrolls to it.
 - **Suggestions.** Commands, environments, labels, citation keys and file names, including the ones you define.
 - **Insert menu.** Figures, tables, equations, lists, code, algorithms and TikZ, with wide versions for two-column pages.
 
@@ -39,6 +39,7 @@ The app has no login of its own and stores no password or token. It uses the log
 | Ctrl+B or F5 | Compile |
 | Ctrl+J | Show the current line in the PDF |
 | Ctrl+Shift+S | Sync |
+| Ctrl+\ | Show or hide the files and outline |
 | Ctrl+/ | Comment or uncomment |
 | Ctrl+F | Find and replace |
 
@@ -60,4 +61,4 @@ Install [Rust](https://rustup.rs), then run `cargo run --release`. On Ubuntu, fi
 
 ## Licence
 
-MIT. The window is built with [GPUI Kit](https://github.com/longbridge/gpui-kit), and PDF pages are drawn by [hayro](https://github.com/LaurenzV/hayro).
+MIT. The writing font is [IBM Plex Mono](https://github.com/IBM/plex) under the [SIL Open Font License](assets/fonts/OFL.txt). The window is built with [GPUI Kit](https://github.com/longbridge/gpui-kit), and PDF pages are drawn by [hayro](https://github.com/LaurenzV/hayro).

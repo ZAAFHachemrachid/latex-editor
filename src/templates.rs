@@ -10,6 +10,8 @@ pub struct Template {
     pub name: &'static str,
     pub about: &'static str,
     files: &'static [(&'static str, &'static str)],
+    /// The first page with some filler text, drawn from the template itself.
+    page: &'static [u8],
 }
 
 macro_rules! files {
@@ -22,17 +24,20 @@ macro_rules! files {
 pub const TEMPLATES: &[Template] = &[
     Template {
         name: "Article",
-        about: "One-column and two-column editions of the same text",
+        about: "One or two columns",
+        page: include_bytes!("../assets/templates/article.png"),
         files: files!("article": "main.tex", "main-twocolumn.tex", "preamble.tex", "body.tex"),
     },
     Template {
         name: "IEEE paper",
-        about: "Two-column journal layout",
+        about: "Two-column journal",
+        page: include_bytes!("../assets/templates/ieee.png"),
         files: files!("ieee": "main.tex"),
     },
     Template {
         name: "Thesis",
-        about: "Chapters, contents and title page, in one and two columns",
+        about: "Chapters, one or two columns",
+        page: include_bytes!("../assets/templates/thesis.png"),
         files: files!("thesis": "main.tex", "main-twocolumn.tex", "preamble.tex", "body.tex",
             "frontmatter/titlepage.tex", "frontmatter/abstract.tex",
             "chapters/01-introduction.tex", "chapters/02-method.tex", "chapters/03-conclusion.tex"),
@@ -42,6 +47,10 @@ pub const TEMPLATES: &[Template] = &[
 const IGNORED: &str = "# LaTeX build files\n*.aux\n*.bbl\n*.bcf\n*.blg\n*.log\n*.out\n*.run.xml\n*.synctex.gz\n*.toc\n*.lof\n*.lot\n.*.saving\n";
 
 impl Template {
+    pub fn picture(&self) -> std::sync::Arc<gpui_kit::Image> {
+        std::sync::Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, self.page.to_vec()))
+    }
+
     /// Writes the template into a new folder `parent/name`.
     pub fn create(&self, parent: &Path, name: &str) -> Result<PathBuf> {
         let name = name.trim();

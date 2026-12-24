@@ -1,6 +1,6 @@
 //! The three dialogs that ask for something: new project, open from GitHub, publish.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -39,9 +39,30 @@ fn default_folder() -> PathBuf {
     dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("LaTeX")
 }
 
+/// A path as people read it, with `~` for the home folder.
+pub fn friendly(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// The top of a template's first page, as it prints.
+pub fn page(template: usize, width: f32, height: f32, cx: &App) -> Div {
+    div()
+        .w(px(width))
+        .h(px(height))
+        .overflow_hidden()
+        .bg(white())
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(img(TEMPLATES[template].picture()).w(px(width)))
+}
+
 pub fn open(
     kind: Kind,
     project: Option<PathBuf>,
+    choice: usize,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
@@ -70,7 +91,7 @@ pub fn open(
             workspace,
             name,
             folder: project.unwrap_or_else(default_folder),
-            choice: 0,
+            choice,
             busy: false,
             error: None,
             _enter,
@@ -153,7 +174,7 @@ impl Render for Form {
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_sm().font_weight(FontWeight::MEDIUM).child(text);
         let choices: Vec<String> = match self.kind {
-            Kind::New => TEMPLATES.iter().map(|t| format!("{}: {}", t.name, t.about)).collect(),
+            Kind::New => TEMPLATES.iter().map(|template| template.name.to_string()).collect(),
             Kind::Clone => Vec::new(),
             Kind::Publish => {
                 vec!["Private: only you can see it".into(), "Public: anyone can read and copy it".into()]
@@ -173,13 +194,34 @@ impl Render for Form {
                         .gap_2()
                         .child(label(if self.kind == Kind::New { "Start with" } else { "Who can see it" }))
                         .child(
-                            RadioGroup::vertical("form-choice")
-                                .children(choices)
-                                .selected_index(Some(self.choice))
-                                .on_change(cx.listener(|this, choice: &usize, _, cx| {
-                                    this.choice = *choice;
-                                    cx.notify();
-                                })),
+                            h_flex()
+                                .items_start()
+                                .justify_between()
+                                .gap_4()
+                                .child(
+                                    v_flex()
+                                        .gap_3()
+                                        .child(
+                                            RadioGroup::vertical("form-choice")
+                                                .children(choices)
+                                                .selected_index(Some(self.choice))
+                                                .on_change(cx.listener(|this, choice: &usize, _, cx| {
+                                                    this.choice = *choice;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .when(self.kind == Kind::New, |side| {
+                                            side.child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(muted)
+                                                    .child(TEMPLATES[self.choice].about),
+                                            )
+                                        }),
+                                )
+                                .when(self.kind == Kind::New, |row| {
+                                    row.child(page(self.choice, 180., 156., cx).flex_none())
+                                }),
                         ),
                 )
             })
@@ -195,7 +237,7 @@ impl Render for Form {
                                     .text_color(muted)
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(self.folder.display().to_string()),
+                                    .child(friendly(&self.folder)),
                             )
                             .child(
                                 Button::new("choose-folder")

@@ -13,11 +13,12 @@ pub struct Settings {
     pub dark: bool,
     pub auto_sync: bool,
     pub compile_on_save: bool,
+    pub sidebar: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { recent: Vec::new(), dark: false, auto_sync: false, compile_on_save: true }
+        Self { recent: Vec::new(), dark: false, auto_sync: false, compile_on_save: true, sidebar: true }
     }
 }
 

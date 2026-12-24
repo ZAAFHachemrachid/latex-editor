@@ -94,16 +94,18 @@ pub fn parse(log: &str) -> Vec<Problem> {
                 file: located.as_ref().map(|f| PathBuf::from(&f[1])).or_else(|| files.current()),
                 line: located.as_ref().and_then(|f| f[2].parse().ok()),
             };
-            // `l.12 \badcommand` follows within a few lines and names the culprit.
+            // TeX ends the line after the message with the unknown command. Inside a
+            // macro that is not the `l.12` line, which only says how far TeX had read.
+            if problem.message.starts_with("Undefined control sequence")
+                && let Some(top) = lines.get(index)
+                && let Some(at) = top.rfind('\\')
+            {
+                problem.message = format!("Undefined command {}", top[at..].trim());
+            }
             for next in lines[index..].iter().take(12) {
                 let Some(source) = next.strip_prefix("l.") else { continue };
                 let digits = source.find(|c: char| !c.is_ascii_digit()).unwrap_or(source.len());
                 problem.line = problem.line.or(source[..digits].parse().ok());
-                if problem.message.starts_with("Undefined control sequence")
-                    && let Some(at) = source.rfind('\\')
-                {
-                    problem.message = format!("Undefined command {}", source[at..].trim());
-                }
                 break;
             }
             let aftermath = problem.message.starts_with(" ==>") || problem.message.starts_with("==>");
@@ -217,6 +219,13 @@ LaTeX Warning: There were undefined references.
                 (Severity::Layout, "Overfull \\hbox (12.5pt too wide)", "./ch/one.tex", Some(20)),
             ]
         );
+    }
+
+    #[test]
+    fn names_the_unknown_command_inside_a_table() {
+        let log = "(./main.tex\n./main.tex:32: Undefined control sequence.\n<recently read> \\oops \n\nl.32   \\end{tabularx}\n";
+        assert_eq!(parse(log)[0].message, "Undefined command \\oops");
+        assert_eq!(parse(log)[0].line, Some(32));
     }
 
     #[test]

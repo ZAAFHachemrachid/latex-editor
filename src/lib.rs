@@ -10,4 +10,5 @@ pub mod snippets;
 pub mod synctex;
 pub mod templates;
 pub mod texlog;
+pub mod theme;
 pub mod tools;

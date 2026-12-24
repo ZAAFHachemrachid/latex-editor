@@ -34,11 +34,11 @@ jobs:
             scheme-basic
             collection-latexrecommended
             collection-fontsrecommended
-            algorithmicx algorithms biber biblatex cite cleveref csquotes enumitem
-            ieeetran multirow synctex xltabular
+            algorithmicx algorithms biber biblatex cite cleveref csquotes enumitem float
+            ieeetran logreq ltablex multirow pgf synctex xltabular xstring
       - uses: Swatinem/rust-cache@v2
       - run: git config --global init.defaultBranch main
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --no-fail-fast
         env:
           REQUIRE_TEX: 1
       - run: cargo build --release --locked
@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p "dist/latex-editor"
           cp README.md LICENSE dist/latex-editor/
+          cp assets/fonts/OFL.txt dist/latex-editor/FONT-LICENSE.txt
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/latex-editor.exe dist/latex-editor/
             (cd dist && 7z a "latex-editor-${{ matrix.name }}.zip" latex-editor)
