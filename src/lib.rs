@@ -1,0 +1,13 @@
+pub mod app;
+pub mod compile;
+pub mod completion;
+pub mod forms;
+pub mod git;
+pub mod pdf_view;
+pub mod project;
+pub mod settings;
+pub mod snippets;
+pub mod synctex;
+pub mod templates;
+pub mod texlog;
+pub mod tools;

@@ -1,0 +1,54 @@
+\documentclass[10pt,journal]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx,xcolor}
+\usepackage{booktabs,tabularx}
+\usepackage{listings}
+\usepackage{algorithm,algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+\title{Title of the Paper}
+\author{Your Name%
+  \thanks{Your department, your university. E-mail: name@example.org}}
+\markboth{Journal Name}{Your Name: Title of the Paper}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+  One paragraph that says what you did and what you found.
+\end{abstract}
+
+\begin{IEEEkeywords}
+  first keyword, second keyword
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:introduction}
+\IEEEPARstart{S}{tart} here. Cite a source like this~\cite{lamport1994}, and
+point to Table~\ref{tab:example}.
+
+\section{Results}
+
+% table* and figure* use the full page width.
+\begin{table*}[t]
+  \centering
+  \caption{A table across both columns}
+  \label{tab:example}
+  \begin{tabularx}{\textwidth}{lXX}
+    \toprule
+    Name & First result & Second result \\
+    \midrule
+    One & 1.0 & 2.0 \\
+    Two & 3.0 & 4.0 \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+\section{Conclusion}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}
